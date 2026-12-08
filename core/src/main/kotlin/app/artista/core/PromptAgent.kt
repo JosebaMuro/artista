@@ -119,6 +119,7 @@ object PromptTemplates {
             - Keep EVERYTHING the user asked for: subjects, counts, colors, clothes, places, actions, style. Never drop or change a detail.
             - Add only what makes a better photograph: lighting, composition, camera, lens, realistic textures.
             - Do not add new people, objects or text that the user did not ask for.
+            - Words the user wants written in the image (in quotes or in CAPITALS) are copied exactly, never translated.
             - If the user asks for a non-photographic style (painting, cartoon, 3D), keep that style instead of "photo".
             $style
             "negative": things to avoid, short English phrases separated by commas.

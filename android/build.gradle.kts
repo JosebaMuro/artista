@@ -7,7 +7,7 @@ val artistaVersion = rootProject.version.toString()
 
 android {
     namespace = "app.artista"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "app.artista"

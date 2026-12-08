@@ -1,0 +1,15 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+.kotlin/
+# Native binaries and bundled LLM are produced by CI, never committed
+android/src/main/jniLibs/
+android/src/main/assets/llm/
+desktop/resources/
+native/out/
+native/src/
+*.gguf
+*.safetensors

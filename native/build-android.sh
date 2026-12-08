@@ -26,6 +26,12 @@ vulkan)
   # ggml-vulkan needs the C++ Vulkan headers (not shipped by the NDK) and a host glslc (shipped by the NDK).
   VKH="$SRC/Vulkan-Headers"
   [ -d "$VKH" ] || git clone -q --depth 1 --branch "$VULKAN_HEADERS_TAG" https://github.com/KhronosGroup/Vulkan-Headers "$VKH"
+  SPV="$SRC/SPIRV-Headers"
+  if [ ! -f "$SRC/spirv-install/share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake" ]; then
+    [ -d "$SPV" ] || git clone -q --depth 1 --branch "$SPIRV_HEADERS_TAG" https://github.com/KhronosGroup/SPIRV-Headers "$SPV"
+    cmake -S "$SPV" -B "$SPV/build" -DCMAKE_INSTALL_PREFIX="$SRC/spirv-install" -DSPIRV_HEADERS_ENABLE_TESTS=OFF >/dev/null
+    cmake --install "$SPV/build" >/dev/null
+  fi
   GLSLC="$(command -v glslc || true)"
   [ -n "$GLSLC" ] || GLSLC="$NDK/shader-tools/$HOST_TAG/glslc"
   SYSROOT_LIB="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/sysroot/usr/lib/aarch64-linux-android/31"
@@ -33,7 +39,8 @@ vulkan)
     -DSD_VULKAN=ON \
     -DVulkan_INCLUDE_DIR="$VKH/include" \
     -DVulkan_LIBRARY="$SYSROOT_LIB/libvulkan.so" \
-    -DVulkan_GLSLC_EXECUTABLE="$GLSLC"
+    -DVulkan_GLSLC_EXECUTABLE="$GLSLC" \
+    -DSPIRV-Headers_DIR="$SRC/spirv-install/share/cmake/SPIRV-Headers"
   cmake --build "$SRC/sd/build-android-vulkan" --target sd-cli -j "$JOBS"
   cp "$SRC/sd/build-android-vulkan/bin/sd-cli" "$OUT/libartista_sd_vulkan.so"
   ;;
@@ -46,10 +53,11 @@ snapdragon)
     -DHEXAGON_TOOLS_ROOT="${HEXAGON_TOOLS_ROOT:-}" \
     -DPREBUILT_LIB_DIR=android_aarch64 \
     -DCMAKE_PREFIX_PATH="${OPENCL_SDK_ROOT:-}"
-  cmake --build "$SRC/sd/build-android-qcom" --target sd-cli -j "$JOBS"
+  # sd-cli plus the Hexagon DSP skeletons for v73 (8 Gen 2) … v79 (8 Elite) … v85.
+  cmake --build "$SRC/sd/build-android-qcom" --target sd-cli htp-v73 htp-v75 htp-v79 htp-v81 htp-v85 -j "$JOBS"
   cp "$SRC/sd/build-android-qcom/bin/sd-cli" "$OUT/libartista_sd_qcom.so"
   # Hexagon DSP-side skeletons (libggml-htp-v73/v75/v79/v81.so) and any shared ggml pieces.
-  find "$SRC/sd/build-android-qcom" -name 'libggml*.so' -exec cp -v {} "$OUT/" \;
+  find "$SRC/sd/build-android-qcom" -name 'libggml*.so' -not -path '*/CMakeFiles/*' -exec cp -v {} "$OUT/" \;
   ;;
 llama)
   cmake -S "$SRC/llama" -B "$SRC/llama/build-android" "${TC[@]}" "${ARCH_FLAGS[@]}" \

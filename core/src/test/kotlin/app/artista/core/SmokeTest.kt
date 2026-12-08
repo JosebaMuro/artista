@@ -56,7 +56,7 @@ class SmokeTest {
         val r = runner.generate(
             GenerationRequest(Catalog.rapid, enhanced.copy(aspect = Aspect.SQUARE), 42),
             cpu,
-            { p -> if (p.step != lastStep) { lastStep = p.step; println("progress ${p.stage} ${p.step}/${p.steps}") } },
+            { p -> if (p.step > lastStep) lastStep = p.step; println("progress ${p.stage} ${p.step}/${p.steps}") },
             { println("  [sd] $it") },
         )
         println("image ${r.file} ${r.file.length()} bytes in ${"%.1f".format(r.seconds)} s")

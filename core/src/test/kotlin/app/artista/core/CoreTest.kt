@@ -45,7 +45,11 @@ class CoreTest {
         ).jsonObject
         val r = PromptPostProcessor.finish(obj, "un gato naranja durmiendo en la ventana", ModelFamily.SD15)
         assertTrue(r.prompt.endsWith("photorealistic"))
-        assertEquals(Aspect.LANDSCAPE, r.aspect)
+        assertEquals(Aspect.LANDSCAPE, r.aspect) // from the LLM: no keyword in the text
+        val beach = PromptPostProcessor.finish(obj, "un perro en la playa", ModelFamily.SD15)
+        assertEquals(Aspect.LANDSCAPE, beach.aspect)
+        val top = PromptPostProcessor.finish(obj, "manzanas en una mesa, vista cenital", ModelFamily.SD15)
+        assertEquals(Aspect.SQUARE, top.aspect)
         assertTrue(r.negative.startsWith("blurry, cartoon"))
         assertTrue(r.byLlm)
         // The user's explicit format wins over the LLM's choice.

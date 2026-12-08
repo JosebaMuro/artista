@@ -116,10 +116,18 @@ class SdRunner(private val platform: Platform) {
         current = p
         val tail = ArrayDeque<String>()
         onProgress(GenerationProgress("Cargando modelo"))
+        var sampled = false
         try {
             readLines(p.inputStream) { line ->
                 synchronized(tail) { tail.addLast(line); if (tail.size > 60) tail.removeFirst() }
-                parseProgress(line)?.let(onProgress)
+                parseProgress(line)?.let { pr ->
+                    when {
+                        pr.steps > 0 -> { sampled = sampled || pr.step >= pr.steps; onProgress(pr) }
+                        // After sampling, sd-cli loads the VAE: that is the "developing" stage, not model loading.
+                        sampled || "sample completed" in line -> { sampled = true; onProgress(GenerationProgress("Revelando la imagen")) }
+                        else -> onProgress(pr)
+                    }
+                }
                 if (!line.contains("it/s") && !line.contains("s/it")) onLog(line)
             }
             while (!p.waitFor(200, TimeUnit.MILLISECONDS)) coroutineContext.ensureActive()
@@ -174,7 +182,7 @@ class SdRunner(private val platform: Platform) {
             }
             return when {
                 "loading" in l && "model" in l -> GenerationProgress("Cargando modelo")
-                "decod" in l && "latent" in l || "vae" in l && "decod" in l -> GenerationProgress("Revelando la imagen")
+                "sample completed" in l || "decod" in l && "latent" in l || "vae" in l && "decod" in l -> GenerationProgress("Revelando la imagen")
                 "get_learned_condition" in l || "conditioning" in l && "done" !in l -> GenerationProgress("Leyendo el prompt")
                 else -> null
             }

@@ -80,18 +80,19 @@ object PromptTemplates {
     val schema: JsonObject = buildJsonObject {
         put("type", "object")
         putJsonObject("properties") {
+            putJsonObject("translation") { put("type", "string") }
             putJsonObject("subject") { put("type", "string") }
-            putJsonObject("prompt") { put("type", "string") }
-            putJsonObject("negative") { put("type", "string") }
             putJsonObject("aspect") {
                 put("type", "string")
                 putJsonArray("enum") {
                     listOf("square", "portrait", "landscape", "tall", "wide").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
                 }
             }
+            putJsonObject("prompt") { put("type", "string") }
+            putJsonObject("negative") { put("type", "string") }
         }
         putJsonArray("required") {
-            listOf("subject", "prompt", "negative", "aspect").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+            listOf("translation", "subject", "aspect", "prompt", "negative").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
         }
     }
 
@@ -111,6 +112,9 @@ object PromptTemplates {
         return """
             You are the prompt writer of a photorealistic image generator.
             The user describes an image in any language. Rewrite it in English for the image model.
+            First write "translation": a literal, word-by-word faithful English translation of the user's text.
+            Translate every noun exactly (manzana = apple, gallega = Galician, perro = dog). Do not substitute similar things.
+            Then build "prompt" from that translation.
             Rules:
             - Keep EVERYTHING the user asked for: subjects, counts, colors, clothes, places, actions, style. Never drop or change a detail.
             - Add only what makes a better photograph: lighting, composition, camera, lens, realistic textures.
@@ -118,7 +122,7 @@ object PromptTemplates {
             - If the user asks for a non-photographic style (painting, cartoon, 3D), keep that style instead of "photo".
             $style
             "negative": things to avoid, short English phrases separated by commas.
-            "aspect": portrait for people and vertical subjects, landscape or wide for scenery and groups, square otherwise; follow the user if they say it.
+            "aspect": landscape for scenery, beaches, streets, rooms and groups; portrait only for one person or a tall subject; square for objects, food, animals close-up and top-down views; follow the user if they say it.
             "subject": the main subject in at most 5 English words.
             Answer only with the JSON object.
         """.trimIndent()
@@ -128,15 +132,15 @@ object PromptTemplates {
     fun fewShot(family: ModelFamily): List<Pair<String, String>> = when (family) {
         ModelFamily.SD15, ModelFamily.SDXL -> listOf(
             "una anciana sonriendo en un mercado de Marrakech" to
-                """{"subject":"smiling old woman","prompt":"portrait of a smiling elderly Moroccan woman, deep wrinkles, colorful headscarf, standing at a busy Marrakech market stall, spices and lanterns in background, warm late afternoon sunlight, 85mm lens, f/1.8, shallow depth of field, RAW photo, photorealistic, sharp focus, natural skin texture, highly detailed","negative":"cartoon, painting, illustration, deformed face, extra fingers, blurry, low quality, watermark, text","aspect":"portrait"}""",
+                """{"translation":"an old woman smiling in a market of Marrakech","subject":"smiling old woman","aspect":"portrait","prompt":"portrait of a smiling elderly Moroccan woman, deep wrinkles, colorful headscarf, standing at a busy Marrakech market stall, spices and lanterns in background, warm late afternoon sunlight, 85mm lens, f/1.8, shallow depth of field, RAW photo, photorealistic, sharp focus, natural skin texture, highly detailed","negative":"cartoon, painting, illustration, deformed face, extra fingers, blurry, low quality, watermark, text"}""",
             "un coche rojo antiguo en una carretera de montaña con niebla, formato panorámico" to
-                """{"subject":"red vintage car","prompt":"red vintage 1960s sports car driving on a winding mountain road, thick morning fog, pine forest, soft diffused light, cinematic wide shot, 35mm lens, RAW photo, photorealistic, sharp focus, highly detailed","negative":"cartoon, painting, deformed car, blurry, low quality, oversaturated, watermark, text","aspect":"wide"}""",
+                """{"translation":"an old red car on a mountain road with fog, panoramic format","subject":"red vintage car","aspect":"wide","prompt":"red vintage 1960s sports car driving on a winding mountain road, thick morning fog, pine forest, soft diffused light, cinematic wide shot, 35mm lens, RAW photo, photorealistic, sharp focus, highly detailed","negative":"cartoon, painting, deformed car, blurry, low quality, oversaturated, watermark, text"}""",
         )
         ModelFamily.ZIMAGE -> listOf(
             "una anciana sonriendo en un mercado de Marrakech" to
-                """{"subject":"smiling old woman","prompt":"A candid portrait photograph of an elderly Moroccan woman smiling warmly at the camera, her face full of deep wrinkles and wearing a bright patterned headscarf. She stands beside a crowded market stall in Marrakech, with pyramids of colorful spices and brass lanterns softly out of focus behind her. Warm late-afternoon sunlight falls across her face from the side. Shot on an 85mm lens at f/1.8 with shallow depth of field, natural skin texture, true-to-life colors.","negative":"cartoon, painting, deformed face, blurry, low quality","aspect":"portrait"}""",
+                """{"translation":"an old woman smiling in a market of Marrakech","subject":"smiling old woman","aspect":"portrait","prompt":"A candid portrait photograph of an elderly Moroccan woman smiling warmly at the camera, her face full of deep wrinkles and wearing a bright patterned headscarf. She stands beside a crowded market stall in Marrakech, with pyramids of colorful spices and brass lanterns softly out of focus behind her. Warm late-afternoon sunlight falls across her face from the side. Shot on an 85mm lens at f/1.8 with shallow depth of field, natural skin texture, true-to-life colors.","negative":"cartoon, painting, deformed face, blurry, low quality"}""",
             "un cartel de neón que diga ABIERTO en una cafetería de noche" to
-                """{"subject":"neon sign in cafe","prompt":"A night-time photograph of a small cozy coffee shop seen from the street, with a glowing red neon sign in the window that reads \"ABIERTO\" in clean capital letters. Warm yellow light spills from inside onto the wet sidewalk, reflecting the neon glow. A few empty wooden chairs are visible through the glass. Shot on a 35mm lens, realistic night exposure, subtle film grain, sharp focus on the sign.","negative":"misspelled text, extra letters, blurry, cartoon, low quality","aspect":"landscape"}""",
+                """{"translation":"a neon sign that says ABIERTO in a coffee shop at night","subject":"neon sign in cafe","aspect":"landscape","prompt":"A night-time photograph of a small cozy coffee shop seen from the street, with a glowing red neon sign in the window that reads \"ABIERTO\" in clean capital letters. Warm yellow light spills from inside onto the wet sidewalk, reflecting the neon glow. A few empty wooden chairs are visible through the glass. Shot on a 35mm lens, realistic night exposure, subtle film grain, sharp focus on the sign.","negative":"misspelled text, extra letters, blurry, cartoon, low quality"}""",
         )
     }
 }
@@ -159,7 +163,8 @@ object PromptPostProcessor {
             prompt = limitWords(prompt, 180)
         }
         val negative = mergeNegative(field("negative"), family)
-        val aspect = RuleBasedEnhancer.explicitAspect(userText) ?: Aspect.fromString(field("aspect")) ?: Aspect.SQUARE
+        val aspect = RuleBasedEnhancer.explicitAspect(userText) ?: RuleBasedEnhancer.keywordAspect(userText)
+            ?: Aspect.fromString(field("aspect")) ?: Aspect.SQUARE
         return EnhancedPrompt(prompt, negative, aspect, byLlm = true, subject = field("subject"))
     }
 
@@ -202,11 +207,21 @@ object RuleBasedEnhancer {
         }
     }
 
+    /** Strong scene words decide the format; null when nothing clear is found. */
+    fun keywordAspect(t: String): Aspect? {
+        val s = t.lowercase()
+        return when {
+            listOf("cenital", "top-down", "desde arriba", "flat lay").any { it in s } -> Aspect.SQUARE
+            listOf("retrato", "portrait", "selfie").any { it in s } -> Aspect.PORTRAIT
+            listOf("paisaje", "landscape", "montaña", "playa", "beach", "calle", "street", "ciudad", "city", "skyline", "bosque", "forest", "atardecer", "sunset", "habitación", "salón", "cocina").any { it in s } -> Aspect.LANDSCAPE
+            else -> null
+        }
+    }
+
     private fun guessAspect(t: String): Aspect {
         val s = t.lowercase()
-        return explicitAspect(t) ?: when {
-            listOf("retrato", "portrait", "selfie", "persona", "mujer", "hombre", "niño", "niña", "chica", "chico").any { it in s } -> Aspect.PORTRAIT
-            listOf("paisaje", "landscape", "montaña", "playa", "ciudad", "skyline", "bosque", "atardecer").any { it in s } -> Aspect.LANDSCAPE
+        return explicitAspect(t) ?: keywordAspect(t) ?: when {
+            listOf("persona", "mujer", "hombre", "niño", "niña", "chica", "chico", "abuel").any { it in s } -> Aspect.PORTRAIT
             else -> Aspect.SQUARE
         }
     }
@@ -262,9 +277,11 @@ class LlamaServer(private val platform: Platform, private val log: (String) -> U
         // Drain output so the pipe never blocks; keep the tail for diagnostics.
         val tail = ArrayDeque<String>()
         Thread {
-            p.inputStream.bufferedReader().forEachLine { line ->
-                synchronized(tail) { tail.addLast(line); if (tail.size > 30) tail.removeFirst() }
-            }
+            try {
+                p.inputStream.bufferedReader().forEachLine { line ->
+                    synchronized(tail) { tail.addLast(line); if (tail.size > 30) tail.removeFirst() }
+                }
+            } catch (_: IOException) { }
         }.apply { isDaemon = true }.start()
 
         val deadline = System.currentTimeMillis() + 90_000
@@ -292,7 +309,7 @@ class LlamaServer(private val platform: Platform, private val log: (String) -> U
                 }
                 add(buildJsonObject { put("role", "user"); put("content", user) })
             }
-            put("temperature", 0.4)
+            put("temperature", 0.2)
             put("top_p", 0.9)
             put("max_tokens", 400)
             putJsonObject("chat_template_kwargs") { put("enable_thinking", false) }

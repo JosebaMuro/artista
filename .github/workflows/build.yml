@@ -138,7 +138,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: native/out/windows
-          key: desktop-windows-${{ hashFiles('native/versions.env', '.github/workflows/build.yml') }}
+          key: desktop-windows-v1-${{ hashFiles('native/versions.env') }}
       - name: Install Vulkan SDK
         if: steps.cache.outputs.cache-hit != 'true'
         shell: pwsh

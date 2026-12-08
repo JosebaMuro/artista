@@ -32,6 +32,8 @@ vulkan)
     cmake -S "$SPV" -B "$SPV/build" -DCMAKE_INSTALL_PREFIX="$SRC/spirv-install" -DSPIRV_HEADERS_ENABLE_TESTS=OFF >/dev/null
     cmake --install "$SPV/build" >/dev/null
   fi
+  # ggml-vulkan includes <spirv/unified1/spirv.hpp>; put it next to the Vulkan headers already on the include path.
+  cp -r "$SRC/spirv-install/include/spirv" "$VKH/include/"
   GLSLC="$(command -v glslc || true)"
   [ -n "$GLSLC" ] || GLSLC="$NDK/shader-tools/$HOST_TAG/glslc"
   SYSROOT_LIB="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/sysroot/usr/lib/aarch64-linux-android/31"

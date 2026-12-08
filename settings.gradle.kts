@@ -10,11 +10,6 @@ pluginManagement {
         mavenCentral()
         gradlePluginPortal()
     }
-    plugins {
-        // Declared here (not in the root build) so builds without the Android SDK
-        // never need to resolve the Android Gradle Plugin.
-        id("com.android.application") version "9.5.0"
-    }
 }
 
 dependencyResolutionManagement {

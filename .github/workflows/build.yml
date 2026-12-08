@@ -1,0 +1,84 @@
+name: Build
+
+on:
+  push:
+    branches: [main, beta-*]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROMPT_LLM_URL: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf
+  PROMPT_LLM_SHA256: bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517
+  PROMPT_LLM_FILE: Qwen3.5-0.8B-Q4_K_M.gguf
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+      - run: ./gradlew --no-daemon -Partista.desktop=false -Partista.android=false :core:test
+
+  android-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [vulkan, llama]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cache native build
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: native/out/android-${{ matrix.variant }}
+          key: android-${{ matrix.variant }}-${{ hashFiles('native/versions.env', 'native/build-android.sh') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          export ANDROID_NDK_ROOT="${ANDROID_NDK_LATEST_HOME}"
+          native/fetch.sh
+          native/build-android.sh ${{ matrix.variant }} native/out/android-${{ matrix.variant }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android-native-${{ matrix.variant }}
+          path: native/out/android-${{ matrix.variant }}
+
+  android-native-snapdragon:
+    # OpenCL (Adreno) + Hexagon NPU build. Needs Qualcomm's SDKs, provided by this container.
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    container:
+      image: ghcr.io/snapdragon-toolchain/arm64-android:v0.8
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cache native build
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: native/out/android-snapdragon
+          key: android-snapdragon-${{ hashFiles('native/versions.env', 'native/build-android.sh') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git config --global --add safe.directory '*'
+          env | grep -E 'NDK|HEXAGON|OPENCL' || true
+          native/fetch.sh
+          native/build-android.sh snapdragon native/out/android-snapdragon
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android-native-snapdragon
+          path: native/out/android-snapdragon

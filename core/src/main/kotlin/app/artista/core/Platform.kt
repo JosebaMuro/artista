@@ -12,8 +12,11 @@ interface Platform {
     /** Scratch and settings directory. */
     val dataDir: File
 
-    /** stable-diffusion.cpp CLI executable. */
-    fun sdExecutable(): File
+    /**
+     * stable-diffusion.cpp CLI builds, best first (e.g. Snapdragon OpenCL+Hexagon build, then Vulkan build,
+     * then a CPU-only build for PCs without a Vulkan loader). Missing files are skipped.
+     */
+    fun sdExecutables(): List<File>
     /** llama.cpp server executable (prompt agent). */
     fun llamaServerExecutable(): File
     /** The bundled prompt LLM, ready to be opened by path (Android copies it out of the APK first). */

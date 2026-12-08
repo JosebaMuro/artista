@@ -77,7 +77,7 @@ class ArtistaController(private val platform: Platform) {
                     log("No se pudo preparar el modelo de prompt: ${e.message}")
                 }
                 _state.update { it.copy(startupMessage = "Detectando GPU y aceleradores…") }
-                val devices = runner.listDevices()
+                val devices = runner.listDevices(::log)
                 log("Dispositivo: ${hw.deviceName} · ${hw.cpuName} · ${"%.1f".format(hw.ramGb)} GB RAM · GPU: ${hw.gpuName.ifEmpty { "?" }}")
                 log("Backends detectados: " + devices.joinToString { "${it.name} (${it.description})" })
                 val selected = settings.selectedTierId?.takeIf { Catalog.byId(it) != null } ?: recommendedTier(hw).id
@@ -253,13 +253,14 @@ class ArtistaController(private val platform: Platform) {
                     (if (s.backendOverride == null) auto else listOf("CPU"))).distinct()
 
                 var lastError: GenerationFailed? = null
-                for (backend in order) {
-                    log("Generando con backend $backend…")
+                for (name in order) {
+                    val backend = s.devices.firstOrNull { it.name == name } ?: continue
+                    log("Generando con ${backend.label}…")
                     try {
                         val r = runner.generate(req, backend, { p -> _state.update { it.copy(progress = p) } }, ::log)
-                        settings = settings.copy(workingBackend = settings.workingBackend + (tierState.tier.id to backend)); store.save(settings)
+                        settings = settings.copy(workingBackend = settings.workingBackend + (tierState.tier.id to backend.name)); store.save(settings)
                         platform.onImageSaved(r.file)
-                        val dev = s.devices.firstOrNull { it.name == backend }?.label ?: backend
+                        val dev = backend.label
                         _state.update {
                             it.copy(
                                 lastImage = r.file.absolutePath,
@@ -271,7 +272,7 @@ class ArtistaController(private val platform: Platform) {
                         return@launch
                     } catch (e: GenerationFailed) {
                         lastError = e
-                        log("Backend $backend falló: ${e.message}")
+                        log("${backend.label} falló: ${e.message}")
                     }
                 }
                 _state.update { it.copy(error = "No se pudo generar: ${lastError?.message ?: "error desconocido"}. Prueba el modelo Rápido o revisa el registro.") }

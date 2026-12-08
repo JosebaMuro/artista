@@ -1,7 +1,7 @@
 package app.artista.core
 
 /** A ggml device as printed by `sd-cli --list-devices` ("name<TAB>description"). */
-data class Device(val name: String, val description: String) {
+data class Device(val name: String, val description: String, val executable: String = "") {
     val kind: DeviceKind
         get() {
             val n = name.lowercase()
@@ -11,6 +11,7 @@ data class Device(val name: String, val description: String) {
                 n.startsWith("vulkan") -> DeviceKind.VULKAN
                 "opencl" in n || "opencl" in d -> DeviceKind.OPENCL
                 n.startsWith("rocm") || n.startsWith("hip") -> DeviceKind.HIP
+                n.startsWith("htp") || "hexagon" in d -> DeviceKind.NPU
                 n.startsWith("cpu") -> DeviceKind.CPU
                 else -> DeviceKind.OTHER
             }
@@ -24,7 +25,7 @@ data class Device(val name: String, val description: String) {
 }
 
 enum class DeviceKind(val label: String) {
-    CUDA("CUDA"), VULKAN("Vulkan"), OPENCL("OpenCL"), HIP("ROCm"), CPU("CPU"), OTHER("Otro")
+    CUDA("CUDA"), VULKAN("Vulkan"), OPENCL("OpenCL"), HIP("ROCm"), NPU("NPU Hexagon"), CPU("CPU"), OTHER("Otro")
 }
 
 object BackendSelector {
@@ -44,7 +45,8 @@ object BackendSelector {
      * CPU is always last, so every device can generate something.
      */
     fun candidates(hw: HardwareInfo, devices: List<Device>): List<String> {
-        val hardware = devices.filter { it.kind != DeviceKind.CPU && !it.isSoftware }
+        // The Hexagon NPU backend is experimental in ggml: offered only as a manual choice.
+        val hardware = devices.filter { it.kind != DeviceKind.CPU && it.kind != DeviceKind.NPU && !it.isSoftware }
         val ordered = when (hw.os) {
             OsKind.ANDROID -> when (hw.gpuVendor) {
                 // Adreno: ggml's OpenCL backend is tuned for Adreno; Vulkan as second choice.

@@ -19,9 +19,10 @@ class CoreTest {
     }
 
     @Test fun parsesDeviceList() {
-        val out = "ggml_vulkan: Found 1 Vulkan devices:\nVulkan0\tAdreno (TM) 830\nGPUOpenCL\tQUALCOMM Adreno(TM) 830\nCPU\tCPU\n"
+        val out = "ggml_vulkan: Found 1 Vulkan devices:\nVulkan0\tAdreno (TM) 830\nGPUOpenCL\tQUALCOMM Adreno(TM) 830\nHTP0\tHexagon\nCPU\tCPU\n"
         val d = BackendSelector.parseDeviceList(out)
-        assertEquals(listOf("Vulkan0", "GPUOpenCL", "CPU"), d.map { it.name })
+        assertEquals(listOf("Vulkan0", "GPUOpenCL", "HTP0", "CPU"), d.map { it.name })
+        assertEquals(DeviceKind.NPU, d[2].kind)
         val adreno = HardwareInfo(OsKind.ANDROID, "OnePlus 13", "Oryon", 8, 16L shl 30, "Qualcomm", "SM8750", "Adreno")
         assertEquals(listOf("GPUOpenCL", "Vulkan0", "CPU"), BackendSelector.candidates(adreno, d))
         val mali = adreno.copy(socManufacturer = "Google", socModel = "Tensor G3", gpuName = "Mali-G715")
@@ -70,10 +71,11 @@ class CoreTest {
     @Test fun commandForZImage() {
         val platform = FakePlatform()
         val req = GenerationRequest(Catalog.max, EnhancedPrompt("a cat", "", Aspect.SQUARE, true), 42)
-        val cmd = SdRunner(platform).buildCommand(req, "Vulkan0", java.io.File("/tmp/o.png"), java.io.File("/m"), platform.hardware())
+        val cmd = SdRunner(platform).buildCommand(req, Device("Vulkan0", "NVIDIA", "/opt/sd"), java.io.File("/tmp/o.png"), java.io.File("/m"), platform.hardware())
         assertTrue("--diffusion-model" in cmd && "--llm" in cmd && "--vae" in cmd)
         assertTrue("-n" !in cmd) // cfg 1.0: negative prompt is ignored, so not passed
         assertEquals("Vulkan0", cmd[cmd.indexOf("--backend") + 1])
+        assertEquals("/opt/sd", cmd[0])
     }
 
     @Test fun catalogIsConsistent() {
@@ -89,7 +91,7 @@ class FakePlatform : Platform {
     override val modelsDir = java.io.File("/tmp/artista-test/models")
     override val outputDir = java.io.File("/tmp/artista-test/out")
     override val dataDir = java.io.File("/tmp/artista-test")
-    override fun sdExecutable() = java.io.File("/bin/false")
+    override fun sdExecutables() = listOf(java.io.File("/bin/false"))
     override fun llamaServerExecutable() = java.io.File("/bin/false")
     override fun promptModel(): java.io.File? = null
     override fun hardware() = HardwareInfo(OsKind.LINUX, "test", "cpu", 8, 32L shl 30, gpuName = "NVIDIA")

@@ -23,7 +23,7 @@ data class GenerationProgress(val stage: String, val step: Int = 0, val steps: I
     val fraction: Float get() = if (steps > 0) step.toFloat() / steps else 0f
 }
 
-data class GenerationResult(val file: File, val backend: String, val seconds: Double, val seed: Long)
+data class GenerationResult(val file: File, val backend: Device, val seconds: Double, val seed: Long)
 
 class GenerationFailed(message: String, val log: String) : IOException(message)
 
@@ -31,24 +31,39 @@ class GenerationFailed(message: String, val log: String) : IOException(message)
 class SdRunner(private val platform: Platform) {
     @Volatile private var current: Process? = null
 
-    /** `sd-cli --list-devices`: which ggml backends this build can see on this machine. */
-    suspend fun listDevices(): List<Device> = withContext(Dispatchers.IO) {
-        try {
-            val pb = ProcessBuilder(platform.sdExecutable().absolutePath, "--list-devices").redirectErrorStream(true)
-            pb.environment().putAll(platform.processEnvironment())
-            val p = pb.start()
-            val out = p.inputStream.bufferedReader().readText()
-            if (!p.waitFor(60, TimeUnit.SECONDS)) p.destroyForcibly()
-            BackendSelector.parseDeviceList(out).ifEmpty { listOf(Device("CPU", "CPU")) }
-        } catch (e: IOException) {
-            listOf(Device("CPU", "CPU"))
+    /**
+     * `sd-cli --list-devices` for every bundled build: which ggml backends exist on this machine,
+     * and which executable drives each one. A build that cannot even start (missing Vulkan loader,
+     * driver crash) is skipped, which is what makes the CPU fallback work everywhere.
+     */
+    suspend fun listDevices(log: (String) -> Unit = {}): List<Device> = withContext(Dispatchers.IO) {
+        val found = linkedMapOf<String, Device>()
+        for (exe in platform.sdExecutables().filter { it.isFile }) {
+            try {
+                val pb = ProcessBuilder(exe.absolutePath, "--list-devices").redirectErrorStream(true)
+                pb.environment().putAll(platform.processEnvironment())
+                val p = pb.start()
+                val out = p.inputStream.bufferedReader().readText()
+                if (!p.waitFor(60, TimeUnit.SECONDS)) p.destroyForcibly()
+                if (p.exitValue() != 0) { log("${exe.name} no arrancó (código ${p.exitValue()}): ${out.takeLast(300)}"); continue }
+                for (d in BackendSelector.parseDeviceList(out)) {
+                    found.putIfAbsent(d.name, d.copy(executable = exe.absolutePath))
+                }
+            } catch (e: Exception) {
+                log("${exe.name} no arrancó: ${e.message}")
+            }
         }
+        if (found.isEmpty()) {
+            platform.sdExecutables().firstOrNull { it.isFile }?.let { found["CPU"] = Device("CPU", "CPU", it.absolutePath) }
+        }
+        found.values.toList()
     }
 
-    fun buildCommand(req: GenerationRequest, backend: String, output: File, modelsDir: File, hw: HardwareInfo): List<String> {
+    fun buildCommand(req: GenerationRequest, backend: Device, output: File, modelsDir: File, hw: HardwareInfo): List<String> {
         val t = req.tier
         val (w, h) = req.prompt.aspect.size(t.baseSize)
-        val cmd = mutableListOf(platform.sdExecutable().absolutePath)
+        val exe = backend.executable.ifEmpty { platform.sdExecutables().first().absolutePath }
+        val cmd = mutableListOf(exe)
         fun path(role: FileRole) = File(modelsDir, t.files.first { it.role == role }.fileName).absolutePath
         when (t.family) {
             ModelFamily.SD15, ModelFamily.SDXL -> cmd += listOf("-m", path(FileRole.CHECKPOINT))
@@ -68,10 +83,10 @@ class SdRunner(private val platform: Platform) {
             "-H", h.toString(),
             "-s", req.seed.toString(),
             "-o", output.absolutePath,
-            "--backend", backend,
+            "--backend", backend.name,
         )
         t.scheduler?.let { cmd += listOf("--scheduler", it) }
-        val gpu = !backend.equals("CPU", ignoreCase = true)
+        val gpu = backend.kind != DeviceKind.CPU
         // Large VAEs at 1024 px need several GB; tiling keeps phones and small GPUs alive.
         if (t.family != ModelFamily.SD15 && (hw.os == OsKind.ANDROID || hw.ramGb < 16)) cmd += "--vae-tiling"
         if (t.family == ModelFamily.ZIMAGE && gpu) {
@@ -83,7 +98,7 @@ class SdRunner(private val platform: Platform) {
 
     suspend fun generate(
         req: GenerationRequest,
-        backend: String,
+        backend: Device,
         onProgress: (GenerationProgress) -> Unit,
         onLog: (String) -> Unit,
     ): GenerationResult = withContext(Dispatchers.IO) {

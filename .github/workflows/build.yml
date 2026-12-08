@@ -1,0 +1,326 @@
+name: Build
+
+on:
+  push:
+    branches: [main, beta-*]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROMPT_LLM_URL: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf
+  PROMPT_LLM_SHA256: bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517
+  PROMPT_LLM_FILE: Qwen3.5-0.8B-Q4_K_M.gguf
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+      - run: ./gradlew --no-daemon -Partista.desktop=false -Partista.android=false :core:test
+
+  android-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [vulkan, llama]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cache native build
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: native/out/android-${{ matrix.variant }}
+          key: android-${{ matrix.variant }}-${{ hashFiles('native/versions.env', 'native/build-android.sh') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          export ANDROID_NDK_ROOT="${ANDROID_NDK_LATEST_HOME}"
+          native/fetch.sh
+          native/build-android.sh ${{ matrix.variant }} native/out/android-${{ matrix.variant }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android-native-${{ matrix.variant }}
+          path: native/out/android-${{ matrix.variant }}
+
+  android-native-snapdragon:
+    # OpenCL (Adreno) + Hexagon NPU build. Needs Qualcomm's SDKs, provided by this container.
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    container:
+      image: ghcr.io/snapdragon-toolchain/arm64-android:v0.8
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cache native build
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: native/out/android-snapdragon
+          key: android-snapdragon-${{ hashFiles('native/versions.env', 'native/build-android.sh') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git config --global --add safe.directory '*'
+          env | grep -E 'NDK|HEXAGON|OPENCL' || true
+          native/fetch.sh
+          native/build-android.sh snapdragon native/out/android-snapdragon
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android-native-snapdragon
+          path: native/out/android-snapdragon
+
+  prompt-llm:
+    # The prompt agent's LLM is bundled inside the APK and the desktop packages (never downloaded by the app).
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Cache LLM
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: llm
+          key: llm-${{ env.PROMPT_LLM_SHA256 }}
+      - name: Download and verify
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p llm
+          curl -fL --retry 5 -o "llm/$PROMPT_LLM_FILE" "$PROMPT_LLM_URL"
+          echo "$PROMPT_LLM_SHA256  llm/$PROMPT_LLM_FILE" | sha256sum -c -
+      - uses: actions/upload-artifact@v6
+        with:
+          name: prompt-llm
+          path: llm
+          compression-level: 0
+
+  desktop-native-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cache native build
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: native/out/linux
+          key: desktop-linux-${{ hashFiles('native/versions.env', 'native/build-desktop.sh') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libvulkan-dev glslc spirv-headers
+          native/fetch.sh
+          native/build-desktop.sh linux native/out/linux
+      - uses: actions/upload-artifact@v6
+        with:
+          name: desktop-native-linux
+          path: native/out/linux
+
+  desktop-native-windows:
+    runs-on: windows-2022
+    env:
+      VULKAN_VERSION: 1.4.328.1
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cache native build
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: native/out/windows
+          key: desktop-windows-v1-${{ hashFiles('native/versions.env') }}
+      - name: Install Vulkan SDK
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          curl.exe -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
+      - name: Fetch sources
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: native/fetch.sh
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $out = "native/out/windows"; New-Item -ItemType Directory -Force $out | Out-Null
+          $common = @('-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DCMAKE_C_COMPILER=cl.exe','-DCMAKE_CXX_COMPILER=cl.exe','-DCMAKE_CXX_FLAGS=/bigobj','-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded','-DGGML_NATIVE=OFF')
+          $sd = @('-DSD_OPENSSL=OFF','-DSD_WEBM=OFF','-DSD_SERVER_BUILD_FRONTEND=OFF','-DSD_BUILD_PCH=OFF')
+          function Run($a) { & cmake @a; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          Run (@('-S','native/src/sd','-B','native/src/sd/build-vulkan') + $common + $sd + @('-DSD_VULKAN=ON','-DGGML_AVX2=ON','-DGGML_FMA=ON','-DGGML_F16C=ON'))
+          Run @('--build','native/src/sd/build-vulkan','--target','sd-cli')
+          Copy-Item native/src/sd/build-vulkan/bin/sd-cli.exe "$out/sd-vulkan.exe"
+          Run (@('-S','native/src/sd','-B','native/src/sd/build-cpu') + $common + $sd + @('-DGGML_AVX=ON','-DGGML_AVX2=OFF','-DGGML_FMA=OFF','-DGGML_F16C=OFF'))
+          Run @('--build','native/src/sd/build-cpu','--target','sd-cli')
+          Copy-Item native/src/sd/build-cpu/bin/sd-cli.exe "$out/sd-cpu.exe"
+          Run (@('-S','native/src/llama','-B','native/src/llama/build') + $common + @('-DLLAMA_OPENSSL=OFF','-DLLAMA_BUILD_UI=OFF','-DLLAMA_USE_PREBUILT_UI=OFF','-DLLAMA_BUILD_TESTS=OFF','-DLLAMA_BUILD_EXAMPLES=OFF','-DBUILD_SHARED_LIBS=OFF','-DGGML_AVX=ON','-DGGML_AVX2=OFF','-DGGML_FMA=OFF','-DGGML_F16C=OFF'))
+          Run @('--build','native/src/llama/build','--target','llama-server')
+          Copy-Item native/src/llama/build/bin/llama-server.exe "$out/llama-server.exe"
+          Get-ChildItem $out
+      - uses: actions/upload-artifact@v6
+        with:
+          name: desktop-native-windows
+          path: native/out/windows
+
+  smoke-test:
+    # Real engines + real LLM + one real SD 1.5 image on CPU. Proves the whole pipeline before release.
+    needs: [desktop-native-linux, prompt-llm]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/download-artifact@v7
+        with: { name: desktop-native-linux, path: smoke/bin }
+      - uses: actions/download-artifact@v7
+        with: { name: prompt-llm, path: smoke/llm }
+      - name: Cache SD 1.5 model
+        uses: actions/cache@v5
+        with:
+          path: smoke/models
+          key: smoke-rv6-q4_0
+      - name: Download SD 1.5 model
+        run: |
+          mkdir -p smoke/models
+          f=smoke/models/realisticVisionV60B1_v51HyperVAE-Q4_0.gguf
+          [ -f "$f" ] || curl -fL --retry 5 -o "$f" https://huggingface.co/second-state/Realistic_Vision_V6.0_B1-GGUF/resolve/main/realisticVisionV60B1_v51HyperVAE-Q4_0.gguf
+          echo "04b3a83ff7511dca57e4733d7093f3f5eefd6dc88b1b44ed97279119ccecfa26  $f" | sha256sum -c -
+      - name: Smoke test
+        run: |
+          chmod +x smoke/bin/*
+          export ARTISTA_SMOKE_BIN=$PWD/smoke/bin ARTISTA_SMOKE_LLM=$PWD/smoke/llm/$PROMPT_LLM_FILE ARTISTA_SMOKE_MODELS=$PWD/smoke/models ARTISTA_SMOKE_OUT=$PWD/smoke/out
+          ./gradlew --no-daemon -Partista.desktop=false -Partista.android=false :core:test --tests 'app.artista.core.SmokeTest'
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: smoke-image
+          path: smoke/out
+
+  android-apk:
+    needs: [android-native, android-native-snapdragon, prompt-llm]
+    if: ${{ !cancelled() && needs.android-native.result == 'success' && needs.prompt-llm.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/download-artifact@v7
+        with: { name: android-native-vulkan, path: android/src/main/jniLibs/arm64-v8a }
+      - uses: actions/download-artifact@v7
+        with: { name: android-native-llama, path: android/src/main/jniLibs/arm64-v8a }
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with: { name: android-native-snapdragon, path: android/src/main/jniLibs/arm64-v8a }
+      - uses: actions/download-artifact@v7
+        with: { name: prompt-llm, path: android/src/main/assets/llm }
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ARTISTA_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/artista.jks"
+            echo "ARTISTA_KEYSTORE_FILE=$RUNNER_TEMP/artista.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key secret; the APK is signed with a debug key."
+          fi
+      - name: Build APK
+        env:
+          ARTISTA_KEYSTORE_PASSWORD: ${{ secrets.ARTISTA_KEYSTORE_PASSWORD }}
+          ARTISTA_KEY_ALIAS: ${{ secrets.ARTISTA_KEY_ALIAS }}
+          ARTISTA_KEY_PASSWORD: ${{ secrets.ARTISTA_KEY_PASSWORD }}
+        run: |
+          ls -la android/src/main/jniLibs/arm64-v8a android/src/main/assets/llm
+          chmod +x android/src/main/jniLibs/arm64-v8a/*.so
+          VERSION=$(grep '^artista.version=' gradle.properties | cut -d= -f2)
+          [[ "$GITHUB_REF" == refs/tags/v* ]] && VERSION="${GITHUB_REF#refs/tags/v}"
+          ./gradlew --no-daemon -Partista.android=true -Partista.desktop=false -Partista.version="$VERSION" :android:assembleRelease
+          mkdir -p dist && cp android/build/outputs/apk/release/*.apk "dist/Artista-$VERSION-android-arm64.apk"
+          ls -la dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: artista-android
+          path: dist/*.apk
+          compression-level: 0
+
+  desktop-package:
+    needs: [desktop-native-linux, desktop-native-windows, prompt-llm]
+    if: ${{ !cancelled() && needs.prompt-llm.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: ubuntu-24.04
+          - os: windows
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: desktop-native-${{ matrix.os }}
+          path: desktop/resources/${{ matrix.os }}-x64
+      - uses: actions/download-artifact@v7
+        with: { name: prompt-llm, path: desktop/resources/common/llm }
+      - name: Package
+        run: |
+          chmod +x desktop/resources/${{ matrix.os }}-x64/* || true
+          VERSION=$(grep '^artista.version=' gradle.properties | cut -d= -f2)
+          [[ "$GITHUB_REF" == refs/tags/v* ]] && VERSION="${GITHUB_REF#refs/tags/v}"
+          ./gradlew --no-daemon -Partista.android=false -Partista.version="$VERSION" :desktop:createReleaseDistributable
+          APP=desktop/build/compose/binaries/main-release/app/Artista
+          ls -la "$APP"
+          mkdir -p dist
+          if [ "${{ matrix.os }}" = windows ]; then
+            (cd "$(dirname "$APP")" && 7z a -tzip -mx=5 "$GITHUB_WORKSPACE/dist/Artista-$VERSION-windows-x64.zip" Artista >/dev/null)
+          else
+            tar -C "$(dirname "$APP")" -czf "dist/Artista-$VERSION-linux-x64.tar.gz" Artista
+          fi
+          ls -la dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: artista-${{ matrix.os }}
+          path: dist/*
+          compression-level: 0
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android-apk, desktop-package, smoke-test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { pattern: artista-*, path: dist, merge-multiple: true }
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          name: Artista ${{ github.ref_name }} (beta)
+          body_path: docs/RELEASE_NOTES.md
+          files: dist/*

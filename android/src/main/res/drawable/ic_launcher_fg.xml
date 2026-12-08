@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- A simple aperture-like mark -->
+    <path android:fillColor="#E8B86D" android:pathData="M54,26a28,28 0,1 0,0.01 0z" />
+    <path android:fillColor="#121212" android:pathData="M54,36a18,18 0,1 0,0.01 0z" />
+    <path android:fillColor="#9CC9B8" android:pathData="M54,46a8,8 0,1 0,0.01 0z" />
+</vector>

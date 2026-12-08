@@ -51,7 +51,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            java.srcDir("../ui-shared/src")
+            kotlin.srcDir("../ui-shared/src")
         }
     }
 

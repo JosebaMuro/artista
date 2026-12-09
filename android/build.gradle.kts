@@ -15,7 +15,8 @@ android {
 
     defaultConfig {
         applicationId = "app.artista"
-        minSdk = 31
+        // Android 10+: Vulkan 1.1 is mandatory on 64-bit devices and MediaStore.RELATIVE_PATH exists.
+        minSdk = 29
         targetSdk = 36
         versionName = artistaVersion
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)

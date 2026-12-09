@@ -44,14 +44,22 @@ object BackendSelector {
      * Order in which backends are tried. The first one that produces an image is remembered.
      * CPU is always last, so every device can generate something.
      */
-    fun candidates(hw: HardwareInfo, devices: List<Device>): List<String> {
+    fun candidates(hw: HardwareInfo, devices: List<Device>, tier: ModelTier? = null): List<String> {
+        // NPU packages (Local Dream-style) go to the Hexagon NPU first; GPU/CPU stay as fallbacks.
+        val npuFirst = if (tier?.npu == true) devices.filter { it.kind == DeviceKind.NPU }.map { it.name } else emptyList()
+        return (npuFirst + gpuThenCpu(hw, devices)).distinct()
+    }
+
+    private fun gpuThenCpu(hw: HardwareInfo, devices: List<Device>): List<String> {
         // The Hexagon NPU backend is experimental in ggml: offered only as a manual choice.
         val hardware = devices.filter { it.kind != DeviceKind.CPU && it.kind != DeviceKind.NPU && !it.isSoftware }
         val ordered = when (hw.os) {
             OsKind.ANDROID -> when (hw.gpuVendor) {
                 // Adreno: ggml's OpenCL backend is tuned for Adreno; Vulkan as second choice.
                 GpuVendor.ADRENO -> hardware.sortedBy { if (it.kind == DeviceKind.OPENCL) 0 else 1 }
-                // Mali (Tensor) and Xclipse (Exynos): Vulkan only, OpenCL is not usable there.
+                // Mali (Tensor, MediaTek, Exynos), Xclipse (Exynos), PowerVR (Unisoc, some MediaTek) and
+                // unknown GPUs: Vulkan only; ggml's OpenCL kernels target Adreno. A driver that crashes or
+                // returns black images falls through to the CPU.
                 else -> hardware.filter { it.kind == DeviceKind.VULKAN }
             }
             else -> hardware.sortedBy {

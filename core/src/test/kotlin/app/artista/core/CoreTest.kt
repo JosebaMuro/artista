@@ -82,7 +82,60 @@ class CoreTest {
         assertEquals("/opt/sd", cmd[0])
     }
 
+    private val onePlus13 = HardwareInfo(OsKind.ANDROID, "OnePlus 13", "Oryon", 8, 16L shl 30, "Qualcomm", "SM8750", "Adreno (TM) 830", setOf("fp", "asimd", "asimddp", "i8mm"))
+
+    @Test fun deviceProfiles() {
+        val p = DeviceProfile.of(onePlus13)
+        assertEquals(NpuClass.HEXAGON_FP8, p.npu)
+        assertEquals(CpuLevel.I8MM, p.cpu)
+        assertEquals(8750, p.qualcommPart)
+        assertEquals(NpuClass.HEXAGON_CONVROT, DeviceProfile.of(onePlus13.copy(socModel = "SM8650P")).npu)
+        assertEquals(NpuClass.NONE, DeviceProfile.of(onePlus13.copy(socModel = "SM7450")).npu)
+        val pixel = onePlus13.copy(socManufacturer = "Google", socModel = "Tensor G3", gpuName = "Mali-G715")
+        assertEquals(NpuClass.NONE, DeviceProfile.of(pixel).npu)
+        val old = HardwareInfo(OsKind.ANDROID, "old", "a53", 8, 3L shl 30, "Mediatek", "mt6765", "PowerVR Rogue GE8320", setOf("fp", "asimd", "aes"))
+        assertEquals(CpuLevel.BASELINE, DeviceProfile.of(old).cpu)
+        assertTrue(DeviceProfile.of(old).lowMemory)
+        assertEquals(GpuVendor.POWERVR, old.gpuVendor)
+        // Unknown features (desktop, unreadable cpuinfo) must not downgrade anything.
+        assertEquals(CpuLevel.DOTPROD, DeviceProfile.of(onePlus13.copy(cpuFeatures = emptySet())).cpu)
+    }
+
+    @Test fun catalogFollowsTheDevice() {
+        val ids = { hw: HardwareInfo -> Catalog.availableFor(hw).map { it.id } }
+        assertTrue(Catalog.maxNpu.id in ids(onePlus13))
+        assertTrue(Catalog.maxNpuConvrot.id !in ids(onePlus13))
+        assertTrue(Catalog.maxNpuConvrot.id in ids(onePlus13.copy(socModel = "SM8550")))
+        val pixel = onePlus13.copy(socManufacturer = "Google", socModel = "Tensor G3", gpuName = "Mali-G715")
+        assertTrue(Catalog.all.none { it.npu && it.id in ids(pixel) })
+        assertTrue(Catalog.lite.id in ids(pixel))
+        val pc = HardwareInfo(OsKind.LINUX, "pc", "x", 8, 32L shl 30)
+        assertEquals(listOf(Catalog.rapid.id, Catalog.quality.id, Catalog.max.id), ids(pc))
+    }
+
+    @Test fun npuTierGoesToHexagonFirst() {
+        val d = listOf(Device("GPUOpenCL", "QUALCOMM Adreno"), Device("Vulkan0", "Adreno"), Device("HTP0", "Hexagon"), Device("CPU", "CPU"))
+        assertEquals(listOf("HTP0", "GPUOpenCL", "Vulkan0", "CPU"), BackendSelector.candidates(onePlus13, d, Catalog.maxNpu))
+        assertEquals(listOf("GPUOpenCL", "Vulkan0", "CPU"), BackendSelector.candidates(onePlus13, d, Catalog.quality))
+    }
+
+    @Test fun commandForNpuAndLowMemory() {
+        val platform = FakePlatform()
+        val req = GenerationRequest(Catalog.maxNpu, EnhancedPrompt("a cat", "", Aspect.SQUARE, true), 42)
+        val cmd = SdRunner(platform).buildCommand(req, Device("HTP0", "Hexagon", "/lib/qcom"), java.io.File("/tmp/o.png"), java.io.File("/m"), onePlus13.copy(totalRamBytes = 12L shl 30))
+        assertEquals("diffusion=HTP0,te=HTP0,vae=HTP0", cmd[cmd.indexOf("--backend") + 1])
+        assertTrue("--fa" in cmd && "--vae-conv-direct" in cmd && "--vae-tiling" !in cmd)
+        assertEquals("te=disk", cmd[cmd.indexOf("--params-backend") + 1])
+        val lite = GenerationRequest(Catalog.lite, EnhancedPrompt("a cat", "ugly", Aspect.SQUARE, true), 1)
+        val c2 = SdRunner(platform).buildCommand(lite, Device("CPU", "CPU", "/lib/compat"), java.io.File("/tmp/o.png"), java.io.File("/m"), onePlus13)
+        assertEquals("/m/taesd_sd15.safetensors", c2[c2.indexOf("--taesd") + 1])
+        assertTrue("--mmap" in c2)
+    }
+
     @Test fun catalogIsConsistent() {
+        assertEquals(Catalog.all.size, Catalog.all.map { it.id }.toSet().size)
+        // A file name shared by two tiers must be the very same file.
+        Catalog.all.flatMap { it.files }.groupBy { it.fileName }.values.forEach { same -> assertEquals(1, same.map { it.sha256 }.toSet().size) }
         for (t in Catalog.all) {
             assertTrue(t.files.isNotEmpty())
             t.files.forEach { assertEquals(64, it.sha256.length); assertTrue(it.url.startsWith("https://huggingface.co/")) }

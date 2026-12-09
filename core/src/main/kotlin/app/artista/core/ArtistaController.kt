@@ -80,7 +80,10 @@ class ArtistaController(private val platform: Platform) {
                 val devices = runner.listDevices(::log)
                 log("Dispositivo: ${hw.deviceName} · ${hw.cpuName} · ${"%.1f".format(hw.ramGb)} GB RAM · GPU: ${hw.gpuName.ifEmpty { "?" }}")
                 log("Backends detectados: " + devices.joinToString { "${it.name} (${it.description})" })
-                val selected = settings.selectedTierId?.takeIf { Catalog.byId(it) != null } ?: recommendedTier(hw).id
+                val profile = DeviceProfile.of(hw)
+                log("Perfil: NPU ${profile.npu.label} · CPU ${profile.cpu.label}" + if (profile.lowMemory) " · modo poca memoria" else "")
+                val available = Catalog.availableFor(hw)
+                val selected = settings.selectedTierId?.takeIf { id -> available.any { it.id == id } } ?: recommendedTier(hw).id
                 _state.update {
                     it.copy(
                         phase = Phase.IDLE,
@@ -101,7 +104,14 @@ class ArtistaController(private val platform: Platform) {
     }
 
     fun recommendedTier(hw: HardwareInfo): ModelTier = when {
-        hw.os == OsKind.ANDROID -> if (hw.ramGb >= 11) Catalog.quality else Catalog.rapid
+        hw.os == OsKind.ANDROID -> {
+            val p = DeviceProfile.of(hw)
+            when {
+                hw.ramGb >= 11 && p.cpu != CpuLevel.BASELINE -> Catalog.quality
+                p.lowMemory || p.cpu == CpuLevel.BASELINE -> Catalog.lite
+                else -> Catalog.rapid
+            }
+        }
         hw.ramGb >= 24 -> Catalog.max
         hw.ramGb >= 12 -> Catalog.quality
         else -> Catalog.rapid
@@ -114,7 +124,7 @@ class ArtistaController(private val platform: Platform) {
         val hw = _state.value.hardware ?: return
         val rec = recommendedTier(hw)
         _state.update { s ->
-            s.copy(tiers = Catalog.all.map { t ->
+            s.copy(tiers = Catalog.availableFor(hw).map { t ->
                 val old = s.tiers.firstOrNull { it.tier.id == t.id }
                 TierState(
                     tier = t,
@@ -247,7 +257,7 @@ class ArtistaController(private val platform: Platform) {
                 _state.update { it.copy(phase = Phase.GENERATING, progress = GenerationProgress("Cargando modelo"), error = null) }
 
                 val hw = s.hardware ?: platform.hardware()
-                val auto = BackendSelector.candidates(hw, s.devices)
+                val auto = BackendSelector.candidates(hw, s.devices, tierState.tier)
                 val order = (listOfNotNull(s.backendOverride) +
                     (if (s.backendOverride == null) listOfNotNull(settings.workingBackend[tierState.tier.id]?.takeIf { it in auto }) else emptyList()) +
                     (if (s.backendOverride == null) auto else listOf("CPU"))).distinct()
@@ -258,6 +268,11 @@ class ArtistaController(private val platform: Platform) {
                     log("Generando con ${backend.label}…")
                     try {
                         val r = runner.generate(req, backend, { p -> _state.update { it.copy(progress = p) } }, ::log)
+                        if (backend.kind != DeviceKind.CPU && platform.imageLooksBroken(r.file)) {
+                            // Buggy GPU/NPU drivers can return NaNs (a black image) instead of failing.
+                            r.file.delete()
+                            throw GenerationFailed("la imagen salió negra o vacía (driver defectuoso)", "")
+                        }
                         settings = settings.copy(workingBackend = settings.workingBackend + (tierState.tier.id to backend.name)); store.save(settings)
                         platform.onImageSaved(r.file)
                         val dev = backend.label
@@ -308,6 +323,10 @@ class ArtistaController(private val platform: Platform) {
             appendLine("Artista diagnóstico")
             appendLine("Dispositivo: ${hw?.deviceName} | SO: ${hw?.os} | SoC: ${hw?.socManufacturer} ${hw?.socModel}")
             appendLine("CPU: ${hw?.cpuName} (${hw?.cpuCores} núcleos) | RAM: ${"%.1f".format(hw?.ramGb ?: 0.0)} GB | GPU: ${hw?.gpuName}")
+            hw?.let { h ->
+                val p = DeviceProfile.of(h)
+                appendLine("Perfil: NPU ${p.npu.label} | CPU ${p.cpu.label} | poca memoria: ${p.lowMemory} | Qualcomm SM${p.qualcommPart.takeIf { it > 0 } ?: "-"}")
+            }
             appendLine("Backends: " + s.devices.joinToString { "${it.name}=${it.description}" })
             appendLine("Backend que funcionó: ${settings.workingBackend}")
             appendLine("Agente de prompt disponible: ${s.agentAvailable}")

@@ -86,6 +86,22 @@ class SdRunner(private val platform: Platform) {
             "--backend", backend.name,
         )
         t.scheduler?.let { cmd += listOf("--scheduler", it) }
+        if (t.npu && backend.kind == DeviceKind.NPU) {
+            // Snapdragon engine (happyyzy/stable-diffusion.cpp, the one Local Dream uses): text encoder,
+            // DiT and VAE on the Hexagon NPU, flash attention, direct-conv VAE, 4 CPU threads for the host side.
+            val n = backend.name
+            cmd[cmd.indexOf("--backend") + 1] = "diffusion=$n,te=$n,vae=$n"
+            cmd += listOf("--fa", "--vae-conv-direct", "-t", "4")
+            // Phones under 16 GB: stream the text encoder from disk instead of holding it in RAM.
+            if (hw.ramGb < 15) cmd += listOf("--params-backend", "te=disk")
+            return cmd
+        }
+        if (t.lowMemory) {
+            // Local Dream's "low RAM" idea with sd.cpp flags: tiny VAE decoder and memory-mapped weights.
+            cmd += listOf("--taesd", path(FileRole.TAESD), "--mmap")
+        } else if (t.family == ModelFamily.SD15 && hw.os == OsKind.ANDROID && hw.ramGb < DeviceProfile.LOW_MEMORY_GB) {
+            cmd += "--vae-tiling"
+        }
         val gpu = backend.kind != DeviceKind.CPU
         // Large VAEs at 1024 px need several GB; tiling keeps phones and small GPUs alive.
         if (t.family != ModelFamily.SD15 && (hw.os == OsKind.ANDROID || hw.ramGb < 16)) cmd += "--vae-tiling"
@@ -193,6 +209,9 @@ class SdRunner(private val platform: Platform) {
             return when {
                 code == 137 || code == 9 || "out of memory" in l || "failed to allocate" in l || "oom" in l ->
                     "Memoria insuficiente para este modelo en este backend."
+                code == 132 || code == 4 || "illegal instruction" in l -> "Esta CPU no admite las instrucciones de este motor."
+                "fastrpc" in l || "htp" in l && ("error" in l || "fail" in l) || "hexagon" in l && "fail" in l ->
+                    "La NPU Hexagon no respondió."
                 "vk_" in l || "vulkan" in l && "error" in l -> "El driver Vulkan falló."
                 "opencl" in l && ("error" in l || "fail" in l) -> "El driver OpenCL falló."
                 "no such file" in l || "failed to open" in l -> "No se encuentra un archivo del modelo."

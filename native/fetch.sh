@@ -12,5 +12,7 @@ fetch() { # dir repo commit
   git -C "$dir" submodule update -q --init --recursive --depth 1 -- $4
 }
 fetch sd "$SD_REPO" "$SD_COMMIT" "ggml thirdparty/libwebp"
+# Only the Android Snapdragon build uses the fork; skip it elsewhere with ARTISTA_SKIP_QCOM=1.
+[ "${ARTISTA_SKIP_QCOM:-0}" = 1 ] || fetch sd-qcom "$SD_QCOM_REPO" "$SD_QCOM_COMMIT" "ggml thirdparty/libwebp"
 fetch llama "$LLAMA_REPO" "$LLAMA_COMMIT" ""
 echo "sources ready in $HERE/src"

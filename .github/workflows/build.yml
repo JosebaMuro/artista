@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [vulkan, llama]
+        variant: [vulkan, compat, llama]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
           export ANDROID_NDK_ROOT="${ANDROID_NDK_LATEST_HOME}"
-          native/fetch.sh
+          ARTISTA_SKIP_QCOM=1 native/fetch.sh
           native/build-android.sh ${{ matrix.variant }} native/out/android-${{ matrix.variant }}
       - uses: actions/upload-artifact@v6
         with:
@@ -120,7 +120,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build libvulkan-dev glslc spirv-headers
-          native/fetch.sh
+          ARTISTA_SKIP_QCOM=1 native/fetch.sh
           native/build-desktop.sh linux native/out/linux
       - uses: actions/upload-artifact@v6
         with:
@@ -150,7 +150,7 @@ jobs:
       - name: Fetch sources
         if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
-        run: native/fetch.sh
+        run: ARTISTA_SKIP_QCOM=1 native/fetch.sh
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -223,6 +223,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
       - uses: actions/download-artifact@v7
         with: { name: android-native-vulkan, path: android/src/main/jniLibs/arm64-v8a }
+      - uses: actions/download-artifact@v7
+        with: { name: android-native-compat, path: android/src/main/jniLibs/arm64-v8a }
       - uses: actions/download-artifact@v7
         with: { name: android-native-llama, path: android/src/main/jniLibs/arm64-v8a }
       - uses: actions/download-artifact@v7

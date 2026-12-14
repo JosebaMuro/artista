@@ -62,5 +62,14 @@ class SmokeTest {
         println("image ${r.file} ${r.file.length()} bytes in ${"%.1f".format(r.seconds)} s")
         assertTrue(r.file.length() > 50_000)
         assertTrue(lastStep >= 1, "progress was never parsed")
+
+        // Avatar poses use img2img from the still: check sd-cli accepts --init-img/--strength.
+        val pose = runner.generate(
+            GenerationRequest(Catalog.rapid, enhanced.copy(prompt = "photo portrait of the same dog, celebrating, plain background", aspect = Aspect.SQUARE), 7,
+                stepsOverride = 8, initImage = r.file, strength = 0.55f, outputPrefix = "pose"),
+            cpu, {}, { println("  [sd img2img] $it") },
+        )
+        println("img2img ${pose.file} ${pose.file.length()} bytes in ${"%.1f".format(pose.seconds)} s")
+        assertTrue(pose.file.length() > 50_000)
     }
 }

@@ -1,6 +1,8 @@
 package app.artista.desktop
 
 import app.artista.core.Catalog
+import app.artista.core.ClipFrames
+import app.artista.core.Rgba
 import app.artista.core.HardwareInfo
 import app.artista.core.OsKind
 import app.artista.core.Platform
@@ -63,6 +65,15 @@ class DesktopPlatform : Platform {
             gpuName = gpu,
         )
     }
+
+    // ---------- Avatars ----------
+
+    override fun decodeImage(file: File): Rgba? = DesktopAvatarMedia.decodeImage(file)
+
+    override fun mp4Encoder(): ((List<Rgba>, Int, File) -> Unit)? =
+        if (DesktopAvatarMedia.ffmpeg != null) DesktopAvatarMedia::encodeMp4 else null
+
+    override fun decodeVideo(file: File, maxSide: Int, maxFrames: Int): ClipFrames? = DesktopAvatarMedia.decodeVideo(file, maxSide, maxFrames)
 
     private fun run(vararg cmd: String): String = try {
         val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()

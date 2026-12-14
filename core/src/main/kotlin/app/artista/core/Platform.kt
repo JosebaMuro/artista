@@ -31,6 +31,20 @@ interface Platform {
 
     /** Called after an image is written (Android publishes it to the gallery). */
     fun onImageSaved(file: File) {}
+
+    // ---------- Avatars ----------
+
+    /** Where avatars (Muse packs) are kept. */
+    val avatarsDir: File get() = File(dataDir, "avatares")
+
+    /** Decodes a PNG, JPEG or WebP picture (the first frame for animated ones); null if unreadable. */
+    fun decodeImage(file: File): Rgba? = null
+
+    /** An H.264 MP4 writer (square frames, looping avatar clips), or null when this device has none: then GIF is used. */
+    fun mp4Encoder(): ((frames: List<Rgba>, fps: Int, out: File) -> Unit)? = null
+
+    /** Frames of a video clip (MP4/WebM) for the live avatar; null when it cannot be decoded here. */
+    fun decodeVideo(file: File, maxSide: Int, maxFrames: Int): ClipFrames? = null
 }
 
 enum class OsKind { ANDROID, WINDOWS, LINUX, MAC }

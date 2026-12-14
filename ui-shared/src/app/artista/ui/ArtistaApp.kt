@@ -60,6 +60,7 @@ import app.artista.core.ArtistaController
 import app.artista.core.Aspect
 import app.artista.core.DeviceKind
 import app.artista.core.Phase
+import app.artista.core.Rgba
 import app.artista.core.Support
 import app.artista.core.TierState
 import app.artista.core.UiState
@@ -75,9 +76,13 @@ class UiHooks(
     val share: ((path: String) -> Unit)? = null,
     val openFolder: ((path: String) -> Unit)? = null,
     val appVersion: String = "",
+    /** Turns decoded avatar frames into images. */
+    val pixelsToImage: (Rgba) -> ImageBitmap,
+    /** Lets the user choose a file; the callback gets a readable local path. */
+    val pickFile: ((kind: PickKind, onPicked: (String) -> Unit) -> Unit)? = null,
 )
 
-private enum class Tab(val label: String) { CREATE("Crear"), MODELS("Modelos"), GALLERY("Galería"), SETTINGS("Ajustes") }
+private enum class Tab(val label: String) { CREATE("Crear"), AVATARS("Avatares"), MODELS("Modelos"), GALLERY("Galería"), SETTINGS("Ajustes") }
 
 private val ArtistaColors = darkColorScheme(
     primary = Color(0xFFE8B86D),
@@ -112,13 +117,17 @@ fun ArtistaApp(controller: ArtistaController, hooks: UiHooks) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    HeaderAvatar(state, controller, hooks) { tab = Tab.AVATARS }
                     Text("Artista", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 8.dp))
                     Tab.entries.forEach { t -> FilterChip(selected = tab == t, onClick = { tab = t }, label = { Text(t.label) }) }
                 }
                 HorizontalDivider()
                 Box(Modifier.fillMaxSize()) {
                     when (tab) {
-                        Tab.CREATE -> CreateScreen(state, controller, hooks, onOpen = { viewer = it }, goToModels = { tab = Tab.MODELS })
+                        Tab.CREATE -> CreateScreen(state, controller, hooks, onOpen = { viewer = it }, goToModels = { tab = Tab.MODELS }, makeAvatar = { p ->
+                            controller.createAvatarFromImage(p, "", controller.avatarMaker.defaultFormat(), false); tab = Tab.AVATARS
+                        })
+                        Tab.AVATARS -> AvatarsScreen(state, controller, hooks)
                         Tab.MODELS -> ModelsScreen(state, controller)
                         Tab.GALLERY -> GalleryScreen(state, hooks) { viewer = it }
                         Tab.SETTINGS -> SettingsScreen(state, controller, hooks)
@@ -133,13 +142,17 @@ fun ArtistaApp(controller: ArtistaController, hooks: UiHooks) {
                     text = { Text(err) },
                 )
             }
-            viewer?.let { path -> ImageViewer(path, hooks) { viewer = null } }
+            viewer?.let { path ->
+                ImageViewer(path, hooks, makeAvatar = if (state.busy) null else ({
+                    controller.createAvatarFromImage(path, "", controller.avatarMaker.defaultFormat(), false); viewer = null; tab = Tab.AVATARS
+                })) { viewer = null }
+            }
         }
     }
 }
 
 @Composable
-private fun CreateScreen(state: UiState, c: ArtistaController, hooks: UiHooks, onOpen: (String) -> Unit, goToModels: () -> Unit) {
+private fun CreateScreen(state: UiState, c: ArtistaController, hooks: UiHooks, onOpen: (String) -> Unit, goToModels: () -> Unit, makeAvatar: (String) -> Unit) {
     val tier = state.selectedTier
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(
@@ -227,6 +240,7 @@ private fun CreateScreen(state: UiState, c: ArtistaController, hooks: UiHooks, o
             state.lastInfo?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                 OutlinedButton(onClick = { c.generate() }, enabled = !state.busy && tier?.downloaded == true) { Text("Otra variación") }
+                OutlinedButton(onClick = { makeAvatar(path) }, enabled = !state.busy) { Text("Crear avatar") }
                 hooks.share?.let { s -> OutlinedButton(onClick = { s(path) }) { Text("Compartir") } }
                 hooks.openFolder?.let { o -> OutlinedButton(onClick = { o(path) }) { Text("Abrir carpeta") } }
             }
@@ -349,13 +363,14 @@ private fun ChoiceRow(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ImageViewer(path: String, hooks: UiHooks, onClose: () -> Unit) {
+private fun ImageViewer(path: String, hooks: UiHooks, makeAvatar: (() -> Unit)? = null, onClose: () -> Unit) {
     val bmp = rememberImage(path, 0, hooks)
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.95f)).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
         if (bmp != null) Image(bmp, null, Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
         Row(Modifier.align(Alignment.BottomCenter).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             hooks.share?.let { s -> Button(onClick = { s(path) }) { Text("Compartir") } }
             hooks.openFolder?.let { o -> Button(onClick = { o(path) }) { Text("Abrir carpeta") } }
+            makeAvatar?.let { m -> Button(onClick = m) { Text("Crear avatar") } }
             OutlinedButton(onClick = onClose) { Text("Cerrar") }
         }
     }

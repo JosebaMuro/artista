@@ -17,6 +17,14 @@ data class GenerationRequest(
     val prompt: EnhancedPrompt,
     val seed: Long,
     val stepsOverride: Int? = null,
+    /** img2img: start from this picture (it must already have the output size). */
+    val initImage: File? = null,
+    /** img2img: how much to change the start picture, 0..1. */
+    val strength: Float = 0.5f,
+    /** Overrides the output file name prefix ("artista" by default). */
+    val outputPrefix: String = "artista",
+    /** Write the result here instead of the gallery folder. */
+    val outputDir: File? = null,
 )
 
 data class GenerationProgress(val stage: String, val step: Int = 0, val steps: Int = 0) {
@@ -86,6 +94,7 @@ class SdRunner(private val platform: Platform) {
             "--backend", backend.name,
         )
         t.scheduler?.let { cmd += listOf("--scheduler", it) }
+        req.initImage?.let { cmd += listOf("--init-img", it.absolutePath, "--strength", "%.2f".format(java.util.Locale.US, req.strength)) }
         val gpu = backend.kind != DeviceKind.CPU
         // Large VAEs at 1024 px need several GB; tiling keeps phones and small GPUs alive.
         if (t.family != ModelFamily.SD15 && (hw.os == OsKind.ANDROID || hw.ramGb < 16)) cmd += "--vae-tiling"
@@ -102,9 +111,9 @@ class SdRunner(private val platform: Platform) {
         onProgress: (GenerationProgress) -> Unit,
         onLog: (String) -> Unit,
     ): GenerationResult = withContext(Dispatchers.IO) {
-        platform.outputDir.mkdirs()
+        val outDir = (req.outputDir ?: platform.outputDir).apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val out = File(platform.outputDir, "artista_${stamp}_${req.seed}.png")
+        val out = File(outDir, "${req.outputPrefix}_${stamp}_${req.seed}.png")
         val cmd = buildCommand(req, backend, out, platform.modelsDir, platform.hardware())
         onLog("> " + cmd.joinToString(" ") { if (it.contains(' ')) "\"$it\"" else it })
 

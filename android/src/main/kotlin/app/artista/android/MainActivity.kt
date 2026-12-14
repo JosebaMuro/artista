@@ -5,16 +5,21 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import app.artista.ArtistaApplication
+import app.artista.android.AvatarMedia.toBitmap
 import app.artista.ui.ArtistaApp
+import app.artista.ui.PickKind
 import app.artista.ui.UiHooks
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -22,6 +27,28 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private var onPicked: ((String) -> Unit)? = null
+
+    /** The Storage Access Framework gives a content:// URI; the core wants a file, so copy it to the cache. */
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val cb = onPicked ?: return@registerForActivityResult
+        onPicked = null
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }?.replace(Regex("[^A-Za-z0-9._ -]"), "_") ?: "archivo"
+                val dir = File(cacheDir, "picked").apply { deleteRecursively(); mkdirs() }
+                val dst = File(dir, name)
+                contentResolver.openInputStream(uri)?.use { input -> dst.outputStream().use { input.copyTo(it) } }
+                runOnUiThread { cb(dst.absolutePath) }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this@MainActivity, "No pude abrir el archivo: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val controller = (application as ArtistaApplication).controller
@@ -44,11 +71,23 @@ class MainActivity : ComponentActivity() {
             },
             share = { path ->
                 val uri = FileProvider.getUriForFile(this, "app.artista.files", File(path))
-                val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+                val zip = path.endsWith(".zip", true)
+                val send = Intent(Intent.ACTION_SEND).setType(if (zip) "application/zip" else "image/png").putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                startActivity(Intent.createChooser(send, "Compartir imagen"))
+                startActivity(Intent.createChooser(send, if (zip) "Compartir avatar" else "Compartir imagen"))
             },
             appVersion = version,
+            pixelsToImage = { it.toBitmap().asImageBitmap() },
+            pickFile = { kind, cb ->
+                onPicked = cb
+                picker.launch(
+                    when (kind) {
+                        PickKind.IMAGE -> arrayOf("image/*")
+                        PickKind.PACK -> arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+                        PickKind.CLIP -> arrayOf("video/*", "image/gif")
+                    },
+                )
+            },
         )
         setContent { ArtistaApp(controller, hooks) }
     }

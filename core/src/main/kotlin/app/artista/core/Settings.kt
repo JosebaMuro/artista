@@ -13,6 +13,8 @@ data class Settings(
     /** Backend that last worked for each tier, tried first next time. */
     val workingBackend: Map<String, String> = emptyMap(),
     val aspectOverride: Aspect? = null,
+    /** Avatar (Muse pack id) that represents Artista in the app; null = none. */
+    val botAvatarId: String? = null,
 )
 
 class SettingsStore(dir: File) {

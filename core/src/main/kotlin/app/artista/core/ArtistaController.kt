@@ -9,11 +9,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 
-enum class Phase { STARTING, IDLE, ENHANCING, GENERATING }
+enum class Phase { STARTING, IDLE, ENHANCING, GENERATING, AVATAR }
 
 data class TierState(
     val tier: ModelTier,
@@ -45,9 +46,29 @@ data class UiState(
     val error: String? = null,
     val log: List<String> = emptyList(),
     val gallery: List<String> = emptyList(),
+    val avatars: List<Avatar> = emptyList(),
+    val botAvatarId: String? = null,
+    val avatarFormats: List<ClipFormat> = listOf(ClipFormat.GIF),
+    /** Shows the "done!" clip for a moment after an image or avatar is finished. */
+    val celebrating: Boolean = false,
+    /** Last avatar created or exported, to show or share it. */
+    val lastAvatarId: String? = null,
+    val lastExport: String? = null,
+    val avatarNotes: List<String> = emptyList(),
 ) {
     val selectedTier: TierState? get() = tiers.firstOrNull { it.tier.id == selectedTierId }
-    val busy: Boolean get() = phase == Phase.ENHANCING || phase == Phase.GENERATING
+    val busy: Boolean get() = phase == Phase.ENHANCING || phase == Phase.GENERATING || phase == Phase.AVATAR
+    val botAvatar: Avatar? get() = avatars.firstOrNull { it.id == botAvatarId }
+
+    /** Which avatar state matches what Artista is doing (Muse's states). */
+    val avatarState: String
+        get() = when {
+            phase == Phase.STARTING -> "waking"
+            phase == Phase.ENHANCING -> "working"
+            phase == Phase.GENERATING || phase == Phase.AVATAR -> "making_something"
+            celebrating -> "milestone_level_up"
+            else -> "idle"
+        }
 }
 
 /** All app logic, shared by the Android and desktop UIs. */
@@ -59,6 +80,9 @@ class ArtistaController(private val platform: Platform) {
     private val agent = PromptAgent(platform)
     private val runner = SdRunner(platform)
     private val downloads = mutableMapOf<String, Job>()
+    private val avatarStore = AvatarStore(platform.avatarsDir)
+    val avatarMaker = AvatarMaker(platform, avatarStore)
+    private var celebrateJob: Job? = null
     private var work: Job? = null
 
     private val _state = MutableStateFlow(UiState())
@@ -94,6 +118,8 @@ class ArtistaController(private val platform: Platform) {
                 }
                 refreshTiers()
                 refreshGallery()
+                _state.update { it.copy(botAvatarId = settings.botAvatarId, avatarFormats = avatarMaker.formats()) }
+                refreshAvatars()
             } catch (e: Exception) {
                 _state.update { it.copy(phase = Phase.IDLE, error = "Error al iniciar: ${e.message}") }
             }
@@ -246,44 +272,225 @@ class ArtistaController(private val platform: Platform) {
                 val req = GenerationRequest(tierState.tier, prompt, seed ?: Random.nextLong(0, Int.MAX_VALUE.toLong()))
                 _state.update { it.copy(phase = Phase.GENERATING, progress = GenerationProgress("Cargando modelo"), error = null) }
 
-                val hw = s.hardware ?: platform.hardware()
-                val auto = BackendSelector.candidates(hw, s.devices)
-                val order = (listOfNotNull(s.backendOverride) +
-                    (if (s.backendOverride == null) listOfNotNull(settings.workingBackend[tierState.tier.id]?.takeIf { it in auto }) else emptyList()) +
-                    (if (s.backendOverride == null) auto else listOf("CPU"))).distinct()
-
-                var lastError: GenerationFailed? = null
-                for (name in order) {
-                    val backend = s.devices.firstOrNull { it.name == name } ?: continue
-                    log("Generando con ${backend.label}…")
-                    try {
-                        val r = runner.generate(req, backend, { p -> _state.update { it.copy(progress = p) } }, ::log)
-                        settings = settings.copy(workingBackend = settings.workingBackend + (tierState.tier.id to backend.name)); store.save(settings)
-                        platform.onImageSaved(r.file)
-                        val dev = backend.label
-                        _state.update {
-                            it.copy(
-                                lastImage = r.file.absolutePath,
-                                lastInfo = "${tierState.tier.name} · $dev · ${"%.1f".format(r.seconds)} s · semilla ${r.seed}",
-                            )
-                        }
-                        log("Imagen lista en ${"%.1f".format(r.seconds)} s: ${r.file.name}")
-                        refreshGallery()
-                        return@launch
-                    } catch (e: GenerationFailed) {
-                        lastError = e
-                        log("${backend.label} falló: ${e.message}")
-                    }
+                val r = runEngine(req)
+                platform.onImageSaved(r.file)
+                _state.update {
+                    it.copy(
+                        lastImage = r.file.absolutePath,
+                        lastInfo = "${tierState.tier.name} · ${r.backend.label} · ${"%.1f".format(r.seconds)} s · semilla ${r.seed}",
+                    )
                 }
-                _state.update { it.copy(error = "No se pudo generar: ${lastError?.message ?: "error desconocido"}. Prueba el modelo Rápido o revisa el registro.") }
+                log("Imagen lista en ${"%.1f".format(r.seconds)} s: ${r.file.name}")
+                refreshGallery()
+                celebrate()
             } catch (e: CancellationException) {
                 log("Cancelado.")
+            } catch (e: GenerationFailed) {
+                _state.update { it.copy(error = "No se pudo generar: ${e.message}. Prueba el modelo Rápido o revisa el registro.") }
             } catch (e: Exception) {
                 _state.update { it.copy(error = "Error: ${e.message}") }
             } finally {
                 _state.update { it.copy(phase = Phase.IDLE, progress = null) }
             }
         }
+    }
+
+    /** Runs sd-cli on the best backend for this device, falling back to the next one (GPU → CPU) on failure. */
+    private suspend fun runEngine(req: GenerationRequest): GenerationResult {
+        val s = _state.value
+        val hw = s.hardware ?: platform.hardware()
+        val auto = BackendSelector.candidates(hw, s.devices)
+        val order = (listOfNotNull(s.backendOverride) +
+            (if (s.backendOverride == null) listOfNotNull(settings.workingBackend[req.tier.id]?.takeIf { it in auto }) else emptyList()) +
+            (if (s.backendOverride == null) auto else listOf("CPU"))).distinct()
+        var lastError: GenerationFailed? = null
+        for (name in order) {
+            val backend = s.devices.firstOrNull { it.name == name } ?: continue
+            log("Generando con ${backend.label}…")
+            try {
+                val r = runner.generate(req, backend, { p -> _state.update { it.copy(progress = p) } }, ::log)
+                settings = settings.copy(workingBackend = settings.workingBackend + (req.tier.id to backend.name)); store.save(settings)
+                return r
+            } catch (e: GenerationFailed) {
+                lastError = e
+                log("${backend.label} falló: ${e.message}")
+            }
+        }
+        throw lastError ?: GenerationFailed("no hay ningún motor disponible", "")
+    }
+
+    private fun celebrate() {
+        celebrateJob?.cancel()
+        _state.update { it.copy(celebrating = true) }
+        celebrateJob = scope.launch {
+            kotlinx.coroutines.delay(4800)
+            _state.update { it.copy(celebrating = false) }
+        }
+    }
+
+    // ---------- Avatars (Infinito Avatares) ----------
+
+    fun refreshAvatars() {
+        val list = runCatching { avatarStore.list() }.getOrDefault(emptyList())
+        _state.update { s -> s.copy(avatars = list, botAvatarId = s.botAvatarId?.takeIf { id -> list.any { it.id == id } }) }
+    }
+
+    fun useAvatar(id: String?) {
+        settings = settings.copy(botAvatarId = id); store.save(settings)
+        _state.update { it.copy(botAvatarId = id) }
+    }
+
+    fun dismissAvatarNotes() = _state.update { it.copy(avatarNotes = emptyList(), lastExport = null) }
+
+    /** Runs one avatar job with the shared busy state and error handling. */
+    private fun avatarJob(title: String, block: suspend () -> Unit) {
+        if (_state.value.busy) return
+        work = scope.launch {
+            _state.update { it.copy(phase = Phase.AVATAR, progress = GenerationProgress(title), error = null, avatarNotes = emptyList(), lastExport = null) }
+            try {
+                block()
+            } catch (e: CancellationException) {
+                log("Cancelado.")
+            } catch (e: Exception) {
+                log("Avatar: ${e.message}")
+                _state.update { it.copy(error = e.message ?: "Error con el avatar") }
+            } finally {
+                if (platform.os == OsKind.ANDROID) agent.stop()
+                refreshAvatars()
+                _state.update { it.copy(phase = Phase.IDLE, progress = null) }
+            }
+        }
+    }
+
+    private fun say(msg: String) = _state.update { it.copy(progress = GenerationProgress(msg)) }
+
+    private fun readyTier(): ModelTier {
+        val t = _state.value.selectedTier ?: throw IllegalStateException("Elige un modelo.")
+        if (!t.downloaded) throw IllegalStateException("Primero descarga el modelo ${t.tier.name}.")
+        return t.tier
+    }
+
+    /**
+     * Poses drawn by Artista's own image model (img2img from the still), in place of Infinito's FreeLLMAPI:
+     * thinking, creating something and celebrating. A pose that fails just uses the still.
+     */
+    private suspend fun drawPoses(still: Rgba, subject: String, notes: MutableList<String>): Map<String, Rgba> {
+        val tier = readyTier()
+        if (platform.os == OsKind.ANDROID) agent.stop()
+        val side = tier.baseSize
+        val tmpDir = File(platform.dataDir, "avatar-tmp").apply { deleteRecursively(); mkdirs() }
+        val init = File(tmpDir, "init.png")
+        PngWriter.write(AvatarAnimator.squareBase(still, side), init)
+        val who = subject.trim().ifEmpty { "the same person" }
+        val out = linkedMapOf<String, Rgba>()
+        try {
+            for ((state, pose) in AVATAR_POSES) {
+                say("Dibujando la pose «${AvatarStore.label[state]}» con ${tier.name}…")
+                try {
+                    val prompt = EnhancedPrompt(
+                        "photo portrait of $who, $pose, same face, same clothes, same lighting, centered, head and shoulders, plain simple background, photorealistic",
+                        RuleBasedEnhancer.defaultNegative(tier.family), Aspect.SQUARE, byLlm = false,
+                    )
+                    val req = GenerationRequest(tier, prompt, Random.nextLong(0, Int.MAX_VALUE.toLong()), initImage = init, strength = 0.55f, outputPrefix = state, outputDir = tmpDir)
+                    val r = runEngine(req)
+                    platform.decodeImage(r.file)?.let { out[state] = it } ?: notes.add("Pose «${AvatarStore.label[state]}»: no pude leer la imagen (uso la original)")
+                } catch (e: GenerationFailed) {
+                    notes += "Pose «${AvatarStore.label[state]}»: ${e.message} (uso la imagen original)"
+                }
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+        return out
+    }
+
+    /** Creates an avatar from a picture (a generated image, or any PNG/JPG/WebP). */
+    fun createAvatarFromImage(path: String, name: String, format: ClipFormat, aiPoses: Boolean, subject: String = "") = avatarJob("Creando el avatar") {
+        val img = withContext(Dispatchers.IO) { platform.decodeImage(File(path)) } ?: throw IllegalStateException("No puedo leer esa imagen (usa PNG, JPG o WebP).")
+        val notes = mutableListOf<String>()
+        val poses = if (aiPoses) drawPoses(img, subject, notes) else emptyMap()
+        val src = if (aiPoses) "creado con poses de Artista" else "creado en local (sin IA)"
+        val a = avatarMaker.create(img, name.ifBlank { File(path).nameWithoutExtension }, format, src, poses, ::say)
+        finishAvatar(a, notes)
+    }
+
+    /** Describes a person or character, generates its portrait with the selected model and turns it into an avatar. */
+    fun createAvatarFromPrompt(description: String, name: String, format: ClipFormat, aiPoses: Boolean) = avatarJob("Creando el retrato") {
+        if (description.isBlank()) throw IllegalStateException("Describe cómo es tu avatar.")
+        val tier = readyTier()
+        val s = _state.value
+        val text = "$description, retrato de busto, centrado, mirando a cámara, fondo liso sencillo"
+        val enhanced = if (s.enhanceEnabled) {
+            say("Mejorando la descripción")
+            agent.enhance(text, tier.family, ::log)
+        } else EnhancedPrompt(text, RuleBasedEnhancer.defaultNegative(tier.family), Aspect.SQUARE, byLlm = false)
+        if (platform.os == OsKind.ANDROID) agent.stop()
+        log("Prompt del avatar: ${enhanced.prompt}")
+        val req = GenerationRequest(tier, enhanced.copy(aspect = Aspect.SQUARE), Random.nextLong(0, Int.MAX_VALUE.toLong()), outputPrefix = "avatar")
+        say("Generando el retrato")
+        val r = runEngine(req)
+        platform.onImageSaved(r.file)
+        refreshGallery()
+        val img = platform.decodeImage(r.file) ?: throw IllegalStateException("No puedo leer el retrato generado.")
+        val notes = mutableListOf<String>()
+        val poses = if (aiPoses) drawPoses(img, enhanced.prompt.take(300), notes) else emptyMap()
+        val a = avatarMaker.create(img, name.ifBlank { description.take(40) }, format, "creado con Artista (${tier.name})", poses, ::say)
+        finishAvatar(a, notes)
+    }
+
+    private fun finishAvatar(a: Avatar, notes: List<String>) {
+        if (settings.botAvatarId == null) useAvatar(a.id)
+        log("Avatar «${a.name}» listo.")
+        notes.forEach(::log)
+        _state.update { it.copy(lastAvatarId = a.id, avatarNotes = notes) }
+        refreshAvatars()
+        celebrate()
+    }
+
+    /** Remakes the clips of one state (or all, with null), locally or with new poses. */
+    fun reanimateAvatar(id: String, state: String?, format: ClipFormat, aiPoses: Boolean) = avatarJob("Rehaciendo el avatar") {
+        val a = avatarStore.load(id)
+        val still = avatarMaker.stillImage(a)
+        val states = state?.let { listOf(it) } ?: AvatarAnimator.clipStates
+        val notes = mutableListOf<String>()
+        val poses = if (aiPoses) drawPoses(still, "", notes).filterKeys { it in states } else emptyMap()
+        avatarMaker.animate(a, still, states, format, poses, ::say)
+        _state.update { it.copy(lastAvatarId = id, avatarNotes = notes) }
+        celebrate()
+    }
+
+    fun importAvatar(path: String) = avatarJob("Importando el paquete") {
+        val list = withContext(Dispatchers.IO) {
+            avatarStore.importPath(File(path), firstFrame = { f -> avatarMaker.loadClip(f, 720, 1)?.frames?.firstOrNull() }, writePng = PngWriter::write)
+        }
+        list.firstOrNull()?.let { a -> if (settings.botAvatarId == null) useAvatar(a.id) }
+        _state.update { it.copy(lastAvatarId = list.firstOrNull()?.id, avatarNotes = listOf("Importados: " + list.joinToString { a -> a.name })) }
+    }
+
+    fun exportAvatar(id: String) = avatarJob("Exportando") {
+        val f = withContext(Dispatchers.IO) { avatarStore.export(id, platform.outputDir) }
+        log("Avatar exportado: ${f.absolutePath}")
+        _state.update { it.copy(lastExport = f.absolutePath, avatarNotes = listOf("Paquete Muse guardado: ${f.name}")) }
+    }
+
+    fun deleteAvatar(id: String) = avatarJob("Borrando") {
+        avatarStore.delete(id)
+        if (settings.botAvatarId == id) useAvatar(null)
+    }
+
+    fun renameAvatar(id: String, name: String) = avatarJob("Renombrando") { avatarStore.rename(id, name) }
+
+    fun removeAvatarClip(id: String, state: String) = avatarJob("Quitando el clip") { avatarStore.removeClip(id, state, false) }
+
+    fun setAvatarClip(id: String, state: String, path: String) = avatarJob("Cambiando el clip") { avatarStore.setClip(id, state, false, File(path)) }
+
+    fun setAvatarStill(id: String, path: String) = avatarJob("Cambiando la imagen") { avatarMaker.setStill(id, File(path)) }
+
+    /** Frames of an avatar's clip for a state (with Muse's fallbacks), or its still. */
+    fun avatarClip(a: Avatar, state: String, maxSide: Int): ClipFrames? {
+        a.clip(state)?.let { rel -> runCatching { avatarMaker.loadClip(avatarStore.file(a.id, rel), maxSide) }.getOrNull()?.let { return it } }
+        val still = a.still ?: return null
+        return runCatching { platform.decodeImage(avatarStore.file(a.id, still)) }.getOrNull()?.let { ClipFrames(listOf(AvatarMaker.scaleDown(it, maxSide)), listOf(1000)) }
     }
 
     fun cancel() {
@@ -318,4 +525,13 @@ class ArtistaController(private val platform: Platform) {
 
     @Suppress("unused")
     private fun File.sizeOrZero() = if (isFile) length() else 0L
+
+    companion object {
+        /** img2img poses, like Infinito's AI poses. */
+        val AVATAR_POSES = linkedMapOf(
+            "working" to "thinking with a hand on the chin, looking slightly up",
+            "making_something" to "happily crafting something glowing in their hands",
+            "milestone_level_up" to "celebrating with both arms raised and a big smile",
+        )
+    }
 }

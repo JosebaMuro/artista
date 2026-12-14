@@ -8,6 +8,10 @@
 El agente de prompt y los motores van incluidos. Al abrir la app, ve a **Modelos** y descarga uno
 (Rápido 1,6 GB, Calidad 2,8 GB, Máximo 6,7 GB).
 
+### Novedad: avatares (Infinito Avatares)
+Pestaña **Avatares**: crea un avatar animado describiéndolo o desde una imagen, con un clip por estado
+que cambia según lo que hace Artista. Importa y exporta paquetes Muse compatibles con Infinito Avatares.
+
 ### Qué probar
 1. Genera con el modelo recomendado y anota el tiempo que aparece bajo la imagen.
 2. En **Ajustes → Acelerador**, mira qué backends aparecen (Vulkan, OpenCL, NPU, CPU).

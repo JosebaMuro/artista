@@ -13,6 +13,23 @@ Funciona sin internet una vez descargado el modelo de imagen. Android, Windows y
    Puedes ver y editar el resultado antes de generar.
 3. **stable-diffusion.cpp** genera la imagen en tu GPU/NPU, o en la CPU si no hay aceleración.
 
+## Avatares
+
+El sistema de avatares de **Infinito Avatares** (del proyecto 9000 tokens), integrado en la pestaña
+**Avatares**:
+
+- Cada avatar es un **paquete Muse**: `avatar.json`, una imagen fija y un clip en bucle por estado
+  (despertando, en reposo, pensando, esperando, creando algo, ¡hecho!). El formato es el mismo que el de
+  Infinito, así que los paquetes se pueden pasar de una app a otra (Importar / Exportar `.zip`).
+- Se crea **describiéndolo** (Artista dibuja el retrato con el modelo elegido) o a partir de cualquier
+  imagen: la última generada, una de la galería o un archivo. La animación se hace en local, sin IA.
+- **Poses con IA** (opcional): en vez de FreeLLMAPI, Artista dibuja con su propio modelo, por img2img desde
+  la imagen fija, las poses de «pensando», «creando algo» y «¡hecho!». Todo sigue siendo local.
+- Clips en **MP4 H.264** como Muse en Android (MediaCodec) y en PC si hay `ffmpeg`; si no, en GIF.
+- **Editor**: rehacer, cambiar o quitar el clip de cada estado, cambiar la imagen y renombrar.
+- El avatar elegido aparece junto al nombre de Artista y cambia de clip según lo que hace la app
+  (pensando al mejorar el prompt, creando algo al generar, ¡hecho! al terminar).
+
 ## Modelos
 
 Solo los modelos de imagen se descargan desde la app (Hugging Face, con verificación SHA-256):
@@ -44,7 +61,8 @@ Local (núcleo y tests): `./gradlew -Partista.desktop=false :core:test`
 
 ## Estructura
 
-- `core/` lógica común en Kotlin/JVM: catálogo, descargas, detección de hardware, agente de prompt, motor.
+- `core/` lógica común en Kotlin/JVM: catálogo, descargas, detección de hardware, agente de prompt, motor,
+  avatares (`Avatar*.kt`, `GifCodec.kt`).
 - `ui-shared/` interfaz Compose compartida por Android y escritorio.
 - `android/`, `desktop/` arranque y particularidades de cada plataforma.
 - `native/` scripts que compilan stable-diffusion.cpp y llama.cpp.

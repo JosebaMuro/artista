@@ -8,6 +8,8 @@ import android.opengl.GLES20
 import android.os.Build
 import android.provider.MediaStore
 import app.artista.core.Catalog
+import app.artista.core.ClipFrames
+import app.artista.core.Rgba
 import app.artista.core.HardwareInfo
 import app.artista.core.OsKind
 import app.artista.core.Platform
@@ -128,4 +130,13 @@ class AndroidPlatform(private val ctx: Context) : Platform {
         } catch (_: Exception) {
         }
     }
+
+    // ---------- Avatars ----------
+
+    override fun decodeImage(file: File): Rgba? = AvatarMedia.decodeImage(file)
+
+    override fun mp4Encoder(): ((List<Rgba>, Int, File) -> Unit)? =
+        if (AvatarMedia.canEncodeMp4) AvatarMedia::encodeMp4 else null
+
+    override fun decodeVideo(file: File, maxSide: Int, maxFrames: Int): ClipFrames? = AvatarMedia.decodeVideo(file, maxSide, maxFrames)
 }

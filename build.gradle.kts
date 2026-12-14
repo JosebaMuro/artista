@@ -21,5 +21,5 @@ plugins {
 
 allprojects {
     group = "app.artista"
-    version = providers.gradleProperty("artista.version").getOrElse("0.1.0-beta.1")
+    version = providers.gradleProperty("artista.version").getOrElse("0.1.0-beta.2")
 }
